@@ -1,0 +1,38 @@
+# Python caches and environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+/venv/
+.coverage
+.coverage.*
+/htmlcov/
+
+# Build outputs
+/build/
+/dist/
+*.egg-info/
+*.o
+*.so
+*.dylib
+
+# Downloaded model files
+/models/
+/checkpoints/
+/.cache/
+*.safetensors
+pytorch_model*.bin
+
+# Local environment files
+.env
+.env.*
+!.env.example
+!.env.sample
+
+# Local editor files and macOS metadata
+/.vscode/
+/.idea/
+.DS_Store
+/.github/instructions/codacy.instructions.md
