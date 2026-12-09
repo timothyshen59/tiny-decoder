@@ -1,4 +1,4 @@
-# CPU LLM inference engine
+# Tiny-Decoder
 
 `test_engine` runs decoder-only language models on CPU. It separates request scheduling, model execution, and KV-cache storage so you can benchmark each change.
 
