@@ -5,7 +5,7 @@ from typing import Any
 import torch
 from torch import nn
 
-from test_engine.kernels.neon import Matmul
+from ..kernels.neon import Matmul
 
 
 class DecodeLinear(nn.Module):
@@ -53,11 +53,11 @@ class _FusedMLP(nn.Module):
         return self.down(self.activation(gate) * up)
 
 
-def install_decode_linears(model: Any, matmul: Matmul) -> list[DecodeLinear]:
+def install_decode_linears(model: Any, layers: Any, matmul: Matmul) -> list[DecodeLinear]:
     head = DecodeLinear(model.lm_head, matmul)
     model.lm_head = head
     linears = [head]
-    for layer in model.model.layers:
+    for layer in layers:
         mlp = _FusedMLP(layer.mlp, matmul)
         layer.mlp = mlp
         linears.extend((mlp.gate_up, mlp.down))

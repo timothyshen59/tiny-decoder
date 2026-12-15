@@ -19,11 +19,11 @@ def load_int8_matmul() -> Matmul:
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
         return torch_matmul
 
-    source = Path(__file__).with_name("neon_linear.c")
+    source = Path(__file__).with_name("csrc") / "int8_matmul.cpp"
     with TemporaryDirectory() as directory:
         binary = Path(directory) / "neon_linear.dylib"
         subprocess.run(
-            ["clang", "-O3", "-Wall", "-Wextra", "-Werror", "-march=armv8.2-a+dotprod",
+            ["clang++", "-O3", "-Wall", "-Wextra", "-Werror", "-march=armv8.2-a+dotprod",
              "-dynamiclib", str(source), "-o", str(binary)],
             check=True,
         )

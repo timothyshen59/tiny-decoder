@@ -36,3 +36,8 @@ pytorch_model*.bin
 /.idea/
 .DS_Store
 /.github/instructions/codacy.instructions.md
+
+#Addl. 
+/scripts
+/docs
+AGENTS.md

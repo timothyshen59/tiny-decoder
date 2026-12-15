@@ -19,10 +19,11 @@ class Request:
     def remaining_tokens(self) -> int:
         return self.max_new_tokens - len(self.generated_ids)
 
-    def append(self, tokens: list[int]) -> None:
-        for token in tokens:
-            self.generated_ids.append(token)
-            if token in self.eos_token_ids:
+    def append_generated_tokens(self, tokens: list[int]) -> None:
+        for token_id in tokens:
+            self.generated_ids.append(token_id)
+            if token_id in self.eos_token_ids:
+                # A verified draft may contain more tokens after EOS.
                 self.finish_reason = "eos"
                 return
 

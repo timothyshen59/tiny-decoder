@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.18)
+project(mini_engine_kernels LANGUAGES C CXX)
+
+find_package(Torch REQUIRED)
+add_library(paged_attention MODULE paged_attention.cpp)
+target_compile_features(paged_attention PRIVATE cxx_std_20)
+target_link_libraries(paged_attention PRIVATE "${TORCH_LIBRARIES}")
+
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+    target_compile_options(paged_attention PRIVATE -march=armv8.2-a+dotprod)
+    add_library(int8_matmul MODULE int8_matmul.cpp)
+    add_library(packed_linear MODULE packed_linear.c)
+    target_compile_options(int8_matmul PRIVATE -march=armv8.2-a+dotprod)
+    target_compile_options(packed_linear PRIVATE -march=armv8.2-a+dotprod)
+endif()

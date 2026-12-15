@@ -1,7 +1,8 @@
-"""Quick offline throughput and latency benchmark."""
+"""Benchmark offline throughput and latency."""
 
 import argparse
 import sys
+from dataclasses import dataclass, field
 from random import Random
 from statistics import fmean
 from time import perf_counter
@@ -9,8 +10,8 @@ from time import perf_counter
 import torch
 from tqdm import tqdm
 
-from .engine.engine import Engine
-from .engine.model_runner import ModelRunner
+from engine.core.engine import Engine
+from engine.core.model_runner import ModelRunner
 
 try:
     import resource
@@ -18,90 +19,95 @@ except ImportError:
     resource = None
 
 MODEL_PATH = "Qwen/Qwen2.5-3B"
-NUM_REQUESTS = 4
-NUM_THREADS = 4
-INPUT_LENGTHS = (64, 128)
-OUTPUT_LENGTHS = (32, 64)
 
-def main(
-    model_path: str = MODEL_PATH, *, speculate: bool = True, requests: int = NUM_REQUESTS,
-    threads: int = NUM_THREADS, input_lengths: tuple[int, int] = INPUT_LENGTHS,
-    output_lengths: tuple[int, int] = OUTPUT_LENGTHS,
-) -> None:
-    
-    torch.set_num_threads(threads)
-    runner = ModelRunner.from_pretrained(model_path)
-    engine = Engine(runner, speculate=speculate)
+@dataclass
+class Benchmark:
+    engine: Engine
+    start: float = 0.0
+    elapsed: float = 0.0
+    first_token_at: dict[str, float] = field(default_factory=dict)
+    tpot_samples: list[float] = field(default_factory=list)
 
-    # Exercise prefill and decode before starting the timer.
-    engine.submit("warmup", [1, 2, 3, 4], 4, ignore_eos=True)
-    while engine.busy():
-        engine.tick()
+    def warmup(self) -> None:
+        self.engine.submit("warmup", [1, 2, 3, 4], 4, ignore_eos=True)
+        while self.engine.busy():
+            self.engine.tick()
 
-    # Seed the workload so repeated runs on the same model use the same tokens.
-    random = Random(0)
-    prompts = [
-        [random.randrange(runner.vocab_size) for _ in range(random.randint(*input_lengths))]
-        for _ in range(requests)
-    ]
-    limits = [random.randint(*output_lengths) for _ in prompts]
-    target_tokens = sum(limits)
+    def record(self, updated: list, now: float) -> None:
+        for req in updated:
+            first = self.first_token_at.setdefault(req.id, now)
+            out_count = len(req.generated_ids)
+            if req.finish_reason is not None and out_count > 1:
+                self.tpot_samples.append((now - first) / (out_count - 1))
 
-    first_token_at: dict[str, float] = {}
-    tpots: list[float] = []
-    
-    with tqdm(total=target_tokens, desc="Generating", unit="tok", disable=None) as progress:
-        # Submit the full batch together and ignore EOS to keep the work fixed.
-        start = perf_counter()
-        batch = [
-            engine.submit(str(index), prompt, limit, ignore_eos=True)
-            for index, (prompt, limit) in enumerate(zip(prompts, limits, strict=True))
-        ]
+    def report(self, batch: list, target_tokens: int) -> None:
+        total_tokens = sum(len(req.generated_ids) for req in batch)
+        assert total_tokens == target_tokens
 
-        # Requests that emit tokens on the same tick share an observation time.
-        while engine.busy():
-            updated = engine.tick()
-            now = perf_counter()
-            for request in updated:
-                first = first_token_at.setdefault(request.id, now)
-                output_tokens = len(request.generated_ids)
-                if request.finish_reason is not None and output_tokens > 1:
-                    tpots.append((now - first) / (output_tokens - 1))
+        mean_ttft = fmean(t - self.start for t in self.first_token_at.values())
+        mean_tpot = f"{fmean(self.tpot_samples) * 1000:.1f} ms" if self.tpot_samples else "n/a"
 
-            if not progress.disable:
-                generated = sum(len(request.generated_ids) for request in batch)
-                progress.update(generated - progress.n)
-                
-        elapsed = perf_counter() - start
+        print(f"Total: {total_tokens} tokens in {self.elapsed:.2f} s ({total_tokens / self.elapsed:.2f} tok/s)")
+        print(f"Mean TTFT: {mean_ttft * 1000:.1f} ms")
+        print(f"Mean TPOT: {mean_tpot}")
 
-    # Check the output budget before reporting request latency and batch throughput.
-    total = sum(len(request.generated_ids) for request in batch)
-    assert total == target_tokens
-    
-    ttft = fmean(first - start for first in first_token_at.values())
-    tpot = f"{fmean(tpots) * 1000:.1f} ms" if tpots else "n/a"
-    print(f"Total: {total} tokens in {elapsed:.2f} s ({total / elapsed:.2f} tok/s)")
-    print(f"Mean TTFT: {ttft * 1000:.1f} ms")
-    print(f"Mean TPOT: {tpot}")
+        if resource is None:
+            print("Peak process RSS: unavailable")
+            return
 
-    # Peak RSS covers the whole process, including weight loading and warmup.
-    if resource is None:
-        print("Peak process RSS: unavailable")
-    else:
         peak_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         rss_per_gib = 1024**3 if sys.platform == "darwin" else 1024**2
         print(f"Peak process RSS (includes loading and warmup): {peak_rss / rss_per_gib:.2f} GiB")
 
 
-if __name__ == "__main__":
+def main(
+    model_path: str = MODEL_PATH,
+    *,
+    requests: int = 4,
+    threads: int = 4,
+    input_lengths: tuple[int, int] = (64, 128),
+    output_lengths: tuple[int, int] = (32, 64),
+) -> None:
+    torch.set_num_threads(threads)
+    runner = ModelRunner.from_pretrained(model_path)
+    bench = Benchmark(Engine(runner))
+    bench.warmup()
+
+    rng = Random(0)
+    prompts = [
+        [rng.randrange(runner.vocab_size) for _ in range(rng.randint(*input_lengths))]
+        for _ in range(requests)
+    ]
+    limits = [rng.randint(*output_lengths) for _ in prompts]
+    target_tokens = sum(limits)
+
+    with tqdm(total=target_tokens, desc="Generating", unit="tok") as progress:
+        bench.start = perf_counter()
+        batch = [
+            bench.engine.submit(str(i), prompt, limit, ignore_eos=True)
+            for i, (prompt, limit) in enumerate(zip(prompts, limits, strict=True))
+        ]
+        while bench.engine.busy():
+            updated = bench.engine.tick()
+            bench.record(updated, perf_counter())
+            generated = sum(len(req.generated_ids) for req in batch)
+            progress.update(generated - progress.n)
+        bench.elapsed = perf_counter() - bench.start
+
+    bench.report(batch, target_tokens)
+
+
+def cli() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", nargs="?", default=MODEL_PATH)
-    parser.add_argument("--no-speculate", action="store_true")
-    parser.add_argument("--long", action="store_true", help="16 requests, 256–1024 tokens, 8 threads")
+    parser.add_argument("--long", action="store_true", help="16 requests with 8 CPU threads")
     args = parser.parse_args()
-    
+
     if args.long:
-        main(args.model, speculate=not args.no_speculate, requests=16, threads=8,
-             input_lengths=(128, 256), output_lengths=(128, 256))
+        main(args.model, requests=16, threads=8, input_lengths=(128, 256), output_lengths=(128, 256))
     else:
-        main(args.model, speculate=not args.no_speculate)
+        main(args.model)
+
+
+if __name__ == "__main__":
+    cli()

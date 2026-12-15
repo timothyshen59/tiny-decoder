@@ -12,7 +12,7 @@ typedef struct {
 } Linear;
 
 static void dot_rows(void *context, size_t job) {
-    const Linear *op = context;
+    const auto *op = static_cast<const Linear *>(context);
     int begin = op->outer * job / op->jobs;
     int end = op->outer * (job + 1) / op->jobs;
     const int8_t *other = op->input + op->inner;
@@ -75,7 +75,7 @@ void dot_rows_tile(const Linear *op, size_t job, int rows) {
 }
 
 static void dot_rows_wide(void *context, size_t job) {
-    const Linear *op = context;
+    const auto *op = static_cast<const Linear *>(context);
     int begin = op->outer * job / op->jobs;
     int end = op->outer * (job + 1) / op->jobs;
     for (int col = begin; col < end; col++) {
@@ -96,7 +96,7 @@ static void dot_rows_wide(void *context, size_t job) {
 }
 
 static void dot_rows_many(void *context, size_t job) {
-    const Linear *op = context;
+    const auto *op = static_cast<const Linear *>(context);
     switch (op->rows) {
         case 3: dot_rows_tile(op, job, 3); break;
         case 4: dot_rows_tile(op, job, 4); break;
@@ -112,15 +112,15 @@ static void dot_rows_many(void *context, size_t job) {
     }
 }
 
-int neon_linear(const float *input, const int8_t *weights, const float *scales,
+extern "C" int neon_linear(const float *input, const int8_t *weights, const float *scales,
                  float *output, int rows, int inner, int outer, int jobs) {
     size_t bytes = (size_t)rows * inner;
-    int8_t local_input[rows > 16 ? 1 : bytes];
+    auto *local_input = static_cast<int8_t *>(__builtin_alloca(rows > 16 ? 1 : bytes));
     float local_scales[16];
     int8_t *quantized = local_input;
     float *input_scale = local_scales;
     if (rows > 16) {
-        quantized = malloc(bytes + rows * sizeof(float));
+        quantized = static_cast<int8_t *>(malloc(bytes + rows * sizeof(float)));
         if (!quantized) return 0;
         input_scale = (float *)(quantized + bytes);
     }

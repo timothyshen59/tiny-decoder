@@ -4,11 +4,12 @@ import pytest
 import torch
 from transformers import Qwen2Config, Qwen2ForCausalLM
 
-from test_engine.engine import speculation
-from test_engine.engine.engine import Engine
-from test_engine.engine.model_runner import ModelRunner
-from test_engine.kernels.neon import load_int8_matmul
-from test_engine.layers.attention import ATTENTION_IMPLEMENTATION, register_attention
+from engine.core.engine import Engine
+from engine.core.model_runner import ModelRunner
+from engine.kernels.neon import load_int8_matmul
+from engine.layers.attention import ATTENTION_IMPLEMENTATION, register_attention
+from engine.speculative import draft as speculation_draft
+from engine.speculative.decoder import SpeculativeDecoder
 
 
 @pytest.mark.parametrize("reject", [False, True])
@@ -20,9 +21,9 @@ def test_speculation_preserves_greedy_output(monkeypatch: pytest.MonkeyPatch, re
     )
     config._attn_implementation = ATTENTION_IMPLEMENTATION
     torch.manual_seed(0)
-    runner = ModelRunner(Qwen2ForCausalLM(config).eval(), load_int8_matmul())
+    runner = ModelRunner(Qwen2ForCausalLM(config).eval(), load_int8_matmul(), block_size=2)
 
-    baseline = Engine(runner, speculate=False)
+    baseline = Engine(runner)
     expected = [
         baseline.submit("long-prompt", [5, 9, 4, 18], 11),
         baseline.submit("short-prompt", [6, 4], 13),
@@ -30,7 +31,7 @@ def test_speculation_preserves_greedy_output(monkeypatch: pytest.MonkeyPatch, re
     while baseline.busy():
         baseline.tick()
 
-    engine = Engine(runner)
+    engine = SpeculativeDecoder(runner, 7)
     requests = [
         engine.submit(request.id, request.prompt_ids, request.max_new_tokens)
         for request in expected
@@ -44,7 +45,7 @@ def test_speculation_preserves_greedy_output(monkeypatch: pytest.MonkeyPatch, re
             proposal[1] = (proposal[1] + 1) % config.vocab_size
         return proposal
 
-    monkeypatch.setattr(speculation, "repeat_draft", draft)
+    monkeypatch.setattr(speculation_draft, "repeat_draft", draft)
     engine.tick()
     engine.tick()
     assert len(requests[1].generated_ids) == (3 if reject else 9)

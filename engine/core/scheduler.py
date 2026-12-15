@@ -15,25 +15,30 @@ class Scheduler:
     def enqueue(self, request: Request) -> None:
         self._pending.append(request)
 
-    def next_batch(self) -> tuple[list[Request], bool]:
+    def schedule_batch(self) -> tuple[list[Request], bool]:
         """Return the requests in cache row order and whether they need prefill."""
         if self._active:
             return self._active, False
 
-        self._active, self._pending = self._pending, []
+        self._active = self._pending
+        self._pending = []
         return self._active, True
 
     def complete_step(self, generated: list[list[int]]) -> list[int] | None:
-        """Return the surviving cache rows if any request finished."""
-        keep_rows = []
-        for row, (request, tokens) in enumerate(zip(self._active, generated, strict=True)):
-            request.append(tokens)
+        """Return surviving row indices from before compaction, or None if every row survives."""
+        surviving_rows: list[int] = []
+        step_outputs = zip(self._active, generated, strict=True)
+        for row, (request, tokens) in enumerate(step_outputs):
+            request.append_generated_tokens(tokens)
             if request.finish_reason is None:
-                keep_rows.append(row)
+                surviving_rows.append(row)
 
-        if len(keep_rows) == len(self._active):
+        if len(surviving_rows) == len(self._active):
             return None
 
-        self._active = [self._active[row] for row in keep_rows]
-        
-        return keep_rows
+        surviving_requests: list[Request] = []
+        for row in surviving_rows:
+            surviving_requests.append(self._active[row])
+
+        self._active = surviving_requests
+        return surviving_rows
