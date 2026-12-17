@@ -42,13 +42,15 @@ class KVCache(Cache):
         block_size: int,
         num_kv_heads: int,
         head_dim: int,
+        device: torch.device | str = "cpu",
     ) -> None:
+        self.device = torch.device(device)
         self.blocks = BlockManager(block_size, num_blocks)
         pool_shape = (num_blocks, num_kv_heads, block_size, head_dim)
         layers: list[_PageLayer] = []
         for _ in range(num_layers):
-            keys = torch.empty(pool_shape)
-            values = torch.empty(pool_shape)
+            keys = torch.empty(pool_shape, dtype=torch.float32, device=self.device)
+            values = torch.empty(pool_shape, dtype=torch.float32, device=self.device)
             layers.append(_PageLayer(keys, values))
 
         super().__init__(layers=cast(
@@ -73,14 +75,14 @@ class KVCache(Cache):
         prompt_lengths = [len(prompt) for prompt in prompts]
         try:
             self._step = PageBatch.from_ranges(
-                tables=self.blocks.tables,
+                tables=self.blocks.block_tables,
                 starts=cached_lengths,
                 ends=prompt_lengths,
                 block_size=self.blocks.block_size,
                 packed=True,
-            )
+            ).to(self.device)
         except Exception:
-            self.blocks.keep_rows([])
+            self.blocks.remove_rows([])
             raise
         self.lengths = cached_lengths
         return cached_lengths
@@ -92,27 +94,36 @@ class KVCache(Cache):
         target_lengths = [length + width for length in committed_lengths]
         self.blocks.reserve_for_lengths(target_lengths)
         try:
-            position_ids = torch.tensor(committed_lengths).unsqueeze(1)
+            position_ids = torch.tensor(committed_lengths, device=self.device).unsqueeze(1)
             if width > 1:
-                token_offsets = torch.arange(width)
+                token_offsets = torch.arange(width, device=self.device)
                 position_ids = position_ids + token_offsets
 
             self._step = PageBatch.from_ranges(
-                tables=self.blocks.tables,
+                tables=self.blocks.block_tables,
                 starts=committed_lengths,
                 ends=target_lengths,
                 block_size=self.blocks.block_size,
-            )
+            ).to(self.device)
         except Exception:
             self.blocks.truncate(committed_lengths)
             raise
         return position_ids
 
+    def set_step_batch(self, batch: PageBatch) -> None:
+        assert self._step is not None
+        self._step = batch
+
+    @property
+    def step_batch(self) -> PageBatch:
+        assert self._step is not None
+        return self._step
+
     def finish_step(self, lengths: list[int], *, prompts: list[list[int]] | None = None) -> None:
         assert self._step is not None
         if prompts is not None:
             # Full prompt blocks can be shared once every layer has written its KV.
-            prompt_rows = zip(prompts, self.blocks.tables, lengths, strict=True)
+            prompt_rows = zip(prompts, self.blocks.block_tables, lengths, strict=True)
             for prompt, block_table, length in prompt_rows:
                 self.blocks.cache_prefix_blocks(prompt, block_table, length)
 
@@ -129,7 +140,7 @@ class KVCache(Cache):
         self._step = None
 
     def keep_rows(self, rows: list[int]) -> None:
-        self.blocks.keep_rows(rows)
+        self.blocks.remove_rows(rows)
         surviving_lengths: list[int] = []
         for row in rows:
             surviving_lengths.append(self.lengths[row])

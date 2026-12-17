@@ -1,14 +1,16 @@
 # Tiny-Decoder
 
-`engine` runs decoder-only language models on CPU. 
+`engine` runs decoder-only language models on CPU, with CUDA execution as an experimental backend.
 
-## Key features
+## What it does
 
-- CPU inference with FP32 prefill and INT8 decode. 
-- Packed prefill combines uncached prompt suffixes into one model pass
--Paged attention reads K/V directly from a fixed-size block pool. 
-- Optional linear n-gram speculative decoding drafts several tokens, verifies them in one target-model pass, and rolls back rejected tokens. Greedy decode is the default.
-- `LLM.generate()` batches text prompts. `LLM.stream()` yields decoded text chunks for one prompt. Both stop at EOS or the requested token limit.
+- `LLM.generate()` batches prompts and uses greedy decoding.
+- Prefill packs uncached prompt suffixes into one model pass. Decode reads key and value states from a fixed-size paged cache.
+- Prefill uses FP32 weights. Decode uses INT8 linear layers.
+- Pass `speculative_tokens` to `LLM` to enable linear n-gram draft verification. The default is ordinary greedy decoding.
+- `LLM.stream()` yields decoded text for one prompt. Generation stops at EOS or the token limit.
+- CUDA uses FP32 weights, Triton paged-attention kernels, and captured decode graphs. Select it with
+  `LLM("path/to/model", device="cuda")`; CPU remains the default.
 
 ## Quick start
 

@@ -1,4 +1,4 @@
-"""Run packed prefill and paged decode on CPU."""
+"""Run packed prefill and paged decode on the selected device."""
 
 from typing import Any
 
@@ -10,9 +10,9 @@ from ..attention.paged_attention import (
     active_cache,
     register_paged_attention,
 )
-from ..kernels.neon import Matmul, load_int8_matmul
-from ..kernels.packed_linear import install_packed_weights
-from ..layers.linear import install_decode_linears
+from ..backends.base import ExecutionBackend
+from ..backends.factory import create_backend
+from ..kernels.neon import Matmul
 from ..utils.compatibility import (
     _find_decoder_layers,
     _resolve_head_dim,
@@ -28,8 +28,11 @@ class ModelRunner:
     def __init__(
         self,
         model: Any,
-        matmul: Matmul,
+        matmul: Matmul | None = None,
         *,
+        device: torch.device | str = "cpu",
+        use_cuda_graphs: bool = True,
+        backend: ExecutionBackend | None = None,
         max_kv_tokens: int = DEFAULT_KV_TOKENS,
         block_size: int = DEFAULT_BLOCK_SIZE,
     ) -> None:
@@ -37,6 +40,10 @@ class ModelRunner:
             raise ValueError("KV capacity and block size must be positive")
 
         self.model = model
+        self._backend = backend or create_backend(
+            device, matmul=matmul, use_cuda_graphs=use_cuda_graphs,
+        )
+        self.device = self._backend.device
         config = model.config
         register_paged_attention()
         config._attn_implementation = ATTENTION_IMPLEMENTATION
@@ -61,30 +68,32 @@ class ModelRunner:
             block_size=block_size,
             num_kv_heads=num_kv_heads,
             head_dim=head_dim,
+            device=self.device,
         )
-        self._linears = install_decode_linears(model, layers, matmul)
+        self._linears = self._backend.prepare_model(model, layers)
 
     @classmethod
     def from_pretrained(
         cls,
         model_path: str,
         *,
+        device: torch.device | str = "cpu",
+        use_cuda_graphs: bool = True,
         max_kv_tokens: int = DEFAULT_KV_TOKENS,
         block_size: int = DEFAULT_BLOCK_SIZE,
     ) -> "ModelRunner":
         model = AutoModelForCausalLM.from_pretrained(model_path, dtype=torch.float32)
         model.eval()
         _validate_general_compatibility(model)
+        backend = create_backend(device, use_cuda_graphs=use_cuda_graphs)
 
         with torch.inference_mode():
-            matmul = load_int8_matmul()
             runner = cls(
                 model,
-                matmul,
+                backend=backend,
                 max_kv_tokens=max_kv_tokens,
                 block_size=block_size,
             )
-            install_packed_weights(runner._linears)
 
         return runner
 
@@ -117,9 +126,9 @@ class ModelRunner:
                 # Each request needs logits at the end of its own suffix.
                 last_token_indices.append(len(packed_token_ids) - 1)
 
-            input_ids = torch.tensor([packed_token_ids], dtype=torch.long)
-            position_ids = torch.tensor([packed_positions], dtype=torch.long)
-            logits_to_keep = torch.tensor(last_token_indices, dtype=torch.long)
+            input_ids = torch.tensor([packed_token_ids], dtype=torch.long, device=self.device)
+            position_ids = torch.tensor([packed_positions], dtype=torch.long, device=self.device)
+            logits_to_keep = torch.tensor(last_token_indices, dtype=torch.long, device=self.device)
             generated = self.predict_next_tokens(input_ids, position_ids, logits_to_keep)
         except Exception:
             self._cache.abort_step()
@@ -132,13 +141,15 @@ class ModelRunner:
         return generated[0].tolist()
 
     def run_decode(self, tokens: list[list[int]]) -> list[list[int]]:
-        input_ids = torch.tensor(tokens)
+        input_ids = torch.tensor(tokens, device=self.device)
         tokens_per_request = input_ids.size(1)
         assert tokens_per_request > 0
 
         position_ids = self._cache.start_decode(tokens_per_request)
         try:
-            generated = self.predict_next_tokens(input_ids, position_ids, tokens_per_request)
+            generated = self._backend.run_decode(
+                input_ids, position_ids, self._cache, self.predict_next_tokens,
+            )
         except Exception:
             self._cache.abort_step()
             raise

@@ -41,3 +41,6 @@ pytorch_model*.bin
 /scripts
 /docs
 AGENTS.md
+.claude
+.agents
+/tmp

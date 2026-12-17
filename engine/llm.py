@@ -1,4 +1,4 @@
-"""Text generation API for the offline CPU engine."""
+"""Text generation API for the offline inference engine."""
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -24,12 +24,18 @@ class SamplingParams:
 
 
 class LLM:
-    def __init__(self, model_path: str, *, speculative_tokens: int = 0) -> None:
+    def __init__(
+        self,
+        model_path: str,
+        *,
+        speculative_tokens: int = 0,
+        device: str = "cpu",
+    ) -> None:
         if not 0 <= speculative_tokens <= MAX_LOOKAHEAD:
             raise ValueError(f"speculative_tokens must be between 0 and {MAX_LOOKAHEAD}")
 
         self._tokenizer = AutoTokenizer.from_pretrained(model_path)
-        runner = ModelRunner.from_pretrained(model_path)
+        runner = ModelRunner.from_pretrained(model_path, device=device)
         self._engine = (
             SpeculativeDecoder(runner, speculative_tokens)
             if speculative_tokens

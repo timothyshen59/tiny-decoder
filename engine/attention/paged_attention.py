@@ -1,4 +1,4 @@
-"""Transformers attention callbacks for the paged CPU cache."""
+"""Transformers attention callbacks for the paged KV cache."""
 
 from contextvars import ContextVar
 from typing import Any
@@ -11,7 +11,7 @@ from ..core.kv_cache import KVCache
 from ..layers.attention import _cpu_attention
 from .sliding_window import attention_window
 
-ATTENTION_IMPLEMENTATION = "test_engine_cpu_paged_runtime"
+ATTENTION_IMPLEMENTATION = "mini_engine_paged_runtime"
 active_cache: ContextVar[KVCache | None] = ContextVar("active_paged_kv_cache", default=None)
 
 

@@ -42,6 +42,15 @@ class PageBatch:
         )
         return cls(slots, table, lengths, boundaries, block_size)
 
+    def to(self, device: torch.device) -> "PageBatch":
+        return PageBatch(
+            self.slots.to(device),
+            self.table.to(device),
+            self.lengths.to(device),
+            self.cu_seqlens.to(device),
+            self.block_size,
+        )
+
 
 @cache
 def _load() -> None:
@@ -74,6 +83,12 @@ def write_pages(
     key_pool: torch.Tensor,
     value_pool: torch.Tensor,
 ) -> None:
+    if keys.device.type == "cuda":
+        from .cuda.paged_attention import write_pages as write_cuda_pages
+
+        write_cuda_pages(batch, keys, values, key_pool, value_pool)
+        return
+
     keys, values = _cpu_float_tensor(keys), _cpu_float_tensor(values)
     rows, heads, width, dim = keys.shape
     if (
@@ -98,6 +113,11 @@ def attend_pages(
     share_gqa_tiles: bool = False,
     window: int = 0,
 ) -> torch.Tensor:
+    if query.device.type == "cuda":
+        from .cuda.paged_attention import attend_pages as attend_cuda_pages
+
+        return attend_cuda_pages(batch, query, keys, values, scale, window=window)
+
     query = _cpu_float_tensor(query)
     rows, heads, width, dim = query.shape
     kv_heads = keys.size(1)
