@@ -7,7 +7,7 @@ name = "mini-engine"
 version = "0.1.0"
 description = "CPU-first paged inference for decoder-only language models"
 requires-python = ">=3.12"
-dependencies = ["torch==2.14.0", "transformers==5.22.2", "tqdm==4.70.1", "ninja"]
+dependencies = ["torch>=2.14,<2.16", "transformers==5.22.2", "tqdm==4.70.1", "ninja"]
 
 [tool.setuptools.packages.find]
 where = ["."]
