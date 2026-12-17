@@ -43,7 +43,14 @@ class CudaDecodeExecutor:
             decode_graph = self._capture(key, input_ids, position_ids, cache, forward)
             self._graphs[key] = decode_graph
 
-        self._copy_inputs(input_ids, position_ids, dynamic_batch, decode_graph)
+        self._copy_inputs(
+            input_ids,
+            position_ids,
+            dynamic_batch,
+            decode_graph.input_ids,
+            decode_graph.position_ids,
+            decode_graph.page_batch,
+        )
         cache.set_step_batch(decode_graph.page_batch)
         decode_graph.graph.replay()
         return decode_graph.output[:active_rows]
